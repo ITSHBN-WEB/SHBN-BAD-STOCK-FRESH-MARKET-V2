@@ -5756,7 +5756,7 @@
         });
       }
       var list = all.list;
-      sumLast = { type: type, from: from, to: to, cats: cats, list: list, records: all.records, byPlant: byPlant };
+      sumLast = { type: type, from: from, to: to, cats: cats, list: list, records: all.records, byPlant: byPlant, fromIso: fromIso, toIso: toIso, plant: sumRunPlant };
       st.innerHTML = '';
       sumRenderResult();
       sumSetActions(list.length > 0);
@@ -5799,7 +5799,8 @@
         return '<tr><td class="rank">' + (i + 1) + '</td>' +
           (gd ? '<td>' + escapeHtml(g.code) + '</td><td>' + escapeHtml(g.code2 || '') + '</td>' : '<td>' + escapeHtml(g.mat || '') + '</td><td>' + escapeHtml(g.code) + '</td>') +
           '<td>' + escapeHtml(g.desc || '') + '</td><td>' + escapeHtml(g.unit || '') + '</td>' +
-          '<td class="num">' + escapeHtml(String(g.qty)) + '</td><td class="num">' + g.n + '</td></tr>';
+          '<td class="num">' + escapeHtml(String(g.qty)) + '</td><td class="num">' + g.n +
+          (cls === 'sum-table' ? '<button type="button" class="sum-view" title="View the records" aria-label="View the records of this item" onclick="sumDetailOpen(' + i + ')"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r="1"/><circle cx="3.5" cy="12" r="1"/><circle cx="3.5" cy="18" r="1"/></svg></button>' : '') + '</td></tr>';
       }).join('') + '</tbody></table>';
   }
 
@@ -5821,6 +5822,69 @@
   function sumSetActions(on){
     document.getElementById('sumPrintBtn').disabled = !on;
     document.getElementById('sumExportBtn').disabled = !on;
+  }
+
+  // ----- Summary Report: slide-in list of the records behind one item (for audit) -----
+  var sumDetailSeq = 0;
+  function sumDetailClose(){
+    document.getElementById('sumDrawer').classList.remove('open');
+    document.getElementById('sumDrawerBackdrop').classList.remove('open');
+    document.getElementById('sumDrawer').setAttribute('aria-hidden', 'true');
+    sumDetailSeq++;
+  }
+  document.addEventListener('keydown', function(e){ if(e.key === 'Escape' && document.getElementById('sumDrawer').classList.contains('open')) sumDetailClose(); });
+  function sumEqOrNull(q, col, v){ return (v === null || v === undefined || v === '') ? q.is(col, null) : q.eq(col, v); }
+  function sumDetailFetch(r, g){
+    var gd = r.type === 'gd', table = gd ? 'bad_stock_goods' : 'bad_stock_fresh_market', PAGE = 1000, out = [];
+    function next(offset){
+      var q = sb.from(table).select('*').eq('status', 'keyed_in').gte('entry_date', r.fromIso).lt('entry_date', r.toIso);
+      q = r.plant ? q.eq('plant', r.plant) : q.neq('plant', MGMT_PLANT);
+      if(r.cats.length) q = q.in('category', r.cats);
+      if(gd){ q = sumEqOrNull(sumEqOrNull(sumEqOrNull(q, 'material', g.code), 'ean', g.code2), 'sales_unit', g.unit); }
+      else { q = sumEqOrNull(sumEqOrNull(q, 'plu_code', g.code), 'uom', g.unit); }
+      return q.order('entry_date', { ascending: true }).order('id', { ascending: true }).range(offset, offset + PAGE - 1).then(function(res){
+        if(res.error) throw new Error(res.error.message);
+        out = out.concat(res.data || []);
+        return (res.data && res.data.length === PAGE) ? next(offset + PAGE) : out;
+      });
+    }
+    return next(0);
+  }
+  function sumDetailOpen(i){
+    var r = sumLast, g = r && r.list[i]; if(!g) return;
+    var gd = r.type === 'gd', hd = sumHeadLine(r), seq = ++sumDetailSeq;
+    var dr = document.getElementById('sumDrawer');
+    var scope = r.plant ? outletLabel(r.plant) : 'All outlets';
+    dr.innerHTML = '<div class="sd-head"><div><div class="sd-title">' + escapeHtml(g.desc || '-') + '</div>' +
+      '<div class="sd-sub">' + (gd ? 'Material <b>' + escapeHtml(g.code) + '</b> &middot; Product Code <b>' + escapeHtml(g.code2 || '-') + '</b>' : 'PLU <b>' + escapeHtml(g.code) + '</b> &middot; Material <b>' + escapeHtml(g.mat || '-') + '</b>') +
+      ' &middot; UOM <b>' + escapeHtml(g.unit || '-') + '</b><br>' + escapeHtml(scope) + ' &middot; ' + escapeHtml(hd.range) + ' &middot; Category: ' + escapeHtml(hd.cats) + '</div></div>' +
+      '<button type="button" class="sd-close" onclick="sumDetailClose()" aria-label="Close">&times;</button></div>' +
+      '<div class="sd-body"><div class="empty"><span class="spinner"></span> Loading records...</div></div>';
+    dr.classList.add('open'); dr.setAttribute('aria-hidden', 'false');
+    document.getElementById('sumDrawerBackdrop').classList.add('open');
+    sumDetailFetch(r, g).then(function(rows){
+      if(seq !== sumDetailSeq) return;
+      var total = 0, showOutlet = !r.plant;
+      var head = ['No.', 'Date', showOutlet ? 'Outlet' : null, 'Ref No.', 'Category', 'Staff', 'Supervisor', gd ? null : 'Checked By', 'Material Document', 'Key In By', 'Qty', gd ? 'Unit' : 'UOM', gd ? 'Reason' : null]
+        .filter(function(x){ return x; });
+      var body = rows.map(function(x, n){
+        total += Number(x.quantity) || 0;
+        var cells = [n + 1, formatDateDisplay(x.entry_date), showOutlet ? outletLabel(x.plant) : null, x.ref_no || '-', x.category, x.staff, x.supervisor, gd ? null : (x.checked_by || '-'),
+          x.material_document, x.key_in_by, x.quantity, gd ? x.sales_unit : x.uom, gd ? (x.reason || '-') : null];
+        return '<tr>' + cells.filter(function(c){ return c !== null; }).map(function(c, k){
+          var isQty = head[k] === 'Qty';
+          return '<td' + (isQty ? ' class="num"' : '') + '>' + escapeHtml(String(c == null ? '' : c)) + '</td>';
+        }).join('') + '</tr>';
+      }).join('');
+      total = Math.round(total * 100) / 100;
+      var cols = head.length, qtyAt = head.indexOf('Qty');
+      var foot = '<tfoot><tr><td colspan="' + qtyAt + '">Total (' + rows.length + ' record' + (rows.length === 1 ? '' : 's') + ')</td><td class="num">' + escapeHtml(String(total)) + '</td><td colspan="' + (cols - qtyAt - 1) + '"></td></tr></tfoot>';
+      dr.querySelector('.sd-body').innerHTML = rows.length
+        ? '<div style="overflow-x:auto;"><table class="sd-table"><thead><tr>' + head.map(function(h){ return '<th' + (h === 'Qty' ? ' class="num"' : '') + '>' + h + '</th>'; }).join('') + '</tr></thead><tbody>' + body + '</tbody>' + foot + '</table></div>'
+        : '<div class="empty">No records found.</div>';
+    }).catch(function(err){
+      if(seq === sumDetailSeq) dr.querySelector('.sd-body').innerHTML = '<div class="status err">' + escapeHtml(err.message) + '</div>';
+    });
   }
 
   function sumSheetRows(r, hd, scope, list, records){

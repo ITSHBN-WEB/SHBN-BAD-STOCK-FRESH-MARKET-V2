@@ -520,3 +520,23 @@
 .wild-hint{font-size:12px;color:var(--muted);margin:6px 0 0;line-height:1.5}
 .ml-pick{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
 .ml-pick .btn{width:auto;margin:0;padding:8px 18px}
+
+/* Summary Report: records detail drawer */
+.sum-view{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;margin-left:8px;padding:0;border:1px solid var(--border);border-radius:7px;background:var(--panel);color:var(--accent);cursor:pointer;vertical-align:middle}
+.sum-view:hover,.sum-view:focus-visible{background:var(--accent);color:#fff;border-color:var(--accent);outline:none}
+#sumDrawerBackdrop{position:fixed;inset:0;background:rgba(30,20,20,.45);opacity:0;pointer-events:none;transition:opacity .25s ease;z-index:9990}
+#sumDrawerBackdrop.open{opacity:1;pointer-events:auto}
+#sumDrawer{position:fixed;top:0;right:0;bottom:0;width:min(1240px,100vw);background:var(--bg);z-index:9991;transform:translateX(102%);transition:transform .28s ease;display:flex;flex-direction:column;box-shadow:-12px 0 32px rgba(0,0,0,.22);visibility:hidden}
+#sumDrawer.open{transform:none;visibility:visible}
+.sd-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:18px 20px 12px;background:var(--panel);border-bottom:1px solid var(--border)}
+.sd-title{font-size:16px;font-weight:700;margin:0 0 4px}
+.sd-sub{font-size:12.5px;color:var(--muted);line-height:1.55}
+.sd-sub b{color:var(--text)}
+.sd-close{flex:0 0 auto;width:36px;height:36px;border:1px solid var(--border);border-radius:9px;background:var(--panel);font-size:20px;line-height:1;cursor:pointer;color:var(--text)}
+.sd-body{flex:1;overflow:auto;padding:16px 20px 28px}
+.sd-table{width:100%;border-collapse:collapse;font-size:12.5px;background:var(--panel)}
+.sd-table th,.sd-table td{border-bottom:1px solid var(--border);padding:7px 9px;text-align:left;white-space:nowrap}
+.sd-table th{position:sticky;top:0;background:var(--panel-soft);font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.sd-table td.num,.sd-table th.num{text-align:right}
+.sd-table tfoot td{font-weight:700;background:var(--panel-soft)}
+@media (prefers-reduced-motion:reduce){#sumDrawer,#sumDrawerBackdrop{transition:none}}
