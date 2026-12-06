@@ -2243,8 +2243,8 @@
   }
   document.addEventListener('click', function(e){
     var el = e.target.closest && e.target.closest('.ref-tag.copyable');
-    if(el){ e.stopPropagation(); copyRefTag(el); }
-  });
+    if(el){ e.stopPropagation(); e.preventDefault(); copyRefTag(el); }
+  }, true); // capture phase: runs before the card's own expand/collapse click
   document.addEventListener('keydown', function(e){
     if((e.key === 'Enter' || e.key === ' ') && e.target.classList && e.target.classList.contains('ref-tag') && e.target.classList.contains('copyable')){
       e.preventDefault(); copyRefTag(e.target);
