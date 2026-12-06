@@ -2216,9 +2216,40 @@
     if(!batch.reverted) return '';
     return '<span class="cat-tag" style="background:#fef3c7;color:#92400e;margin-right:6px;">' + escapeHtml(label) + '</span>';
   }
-  function refTag(batch){
-    return batch && batch.refNo ? '<span class="ref-tag" title="Reference Number">' + escapeHtml(batch.refNo) + '</span>' : '';
+  // Reference Number chip. Click it to copy the number (not in the Documents
+  // cards, where a click already opens the record).
+  function refTag(batch, noCopy){
+    if(!batch || !batch.refNo) return '';
+    if(noCopy) return '<span class="ref-tag" title="Reference Number">' + escapeHtml(batch.refNo) + '</span>';
+    return '<span class="ref-tag copyable" role="button" tabindex="0" data-ref="' + escapeHtml(batch.refNo) + '" title="Click to copy Reference Number">' + escapeHtml(batch.refNo) + '</span>';
   }
+  function copyRefTag(el){
+    var ref = el.getAttribute('data-ref');
+    function done(){
+      el.classList.add('copied');
+      el.textContent = 'Copied';
+      setTimeout(function(){ el.classList.remove('copied'); el.textContent = ref; }, 1200);
+    }
+    function fallback(){
+      var ta = document.createElement('textarea');
+      ta.value = ref; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try{ document.execCommand('copy'); done(); }catch(e){ alert('Could not copy. Reference Number: ' + ref); }
+      document.body.removeChild(ta);
+    }
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(ref).then(done, fallback);
+    } else { fallback(); }
+  }
+  document.addEventListener('click', function(e){
+    var el = e.target.closest && e.target.closest('.ref-tag.copyable');
+    if(el){ e.stopPropagation(); copyRefTag(el); }
+  });
+  document.addEventListener('keydown', function(e){
+    if((e.key === 'Enter' || e.key === ' ') && e.target.classList && e.target.classList.contains('ref-tag') && e.target.classList.contains('copyable')){
+      e.preventDefault(); copyRefTag(e.target);
+    }
+  });
   function revNoteHtml(batch){
     if(!batch.reverted) return '';
     return '<div class="status ok" style="margin:0 0 10px;background:#fffbeb;color:#92400e;border-color:#fde68a;">' +
@@ -5518,7 +5549,7 @@
       var card = document.createElement('div');
       card.className = 'card';
       card.innerHTML =
-        '<div class="pending-card-header"><div><span class="cat-tag">' + escapeHtml(b.category) + '</span>' + refTag(b) + (b.reverted ? '<span class="st-chip reverted">Reverted</span>' : '') + '</div><div class="pending-meta">' + escapeHtml(b.dateDisplay) + '</div></div>' +
+        '<div class="pending-card-header"><div><span class="cat-tag">' + escapeHtml(b.category) + '</span>' + refTag(b, true) + (b.reverted ? '<span class="st-chip reverted">Reverted</span>' : '') + '</div><div class="pending-meta">' + escapeHtml(b.dateDisplay) + '</div></div>' +
         '<div class="pending-meta" style="margin-top:6px;"><b>' + escapeHtml(b.staff) + '</b> &middot; ' + escapeHtml(b.supervisor) + '</div>' +
         '<div class="pending-meta" style="margin-top:8px;">' + list + '</div>' +
         delRemarkHtml('gd_' + gdSafe(b.txnId), 'gdDeleteAdminBatch(\'' + b.txnId + '\')') +
@@ -5579,7 +5610,7 @@
       var idx = docsReg.push(b) - 1;
       return '<div class="card doc-card" style="margin-bottom:12px;" tabindex="0" onclick="docsOpen(' + idx + ')" onkeydown="if(event.key===\'Enter\')docsOpen(' + idx + ')">' +
         '<div class="pending-card-header"><div><span class="type-tag ' + (b.type === 'fm' ? 'fm' : 'gd') + '">' + (b.type === 'fm' ? 'Fresh Market' : 'Goods') + '</span>' +
-        '<span class="cat-tag">' + escapeHtml(b.category || '-') + '</span>' + (allOutletsScope() ? '<span class="cat-tag">' + escapeHtml(outletLabel(b.plant)) + '</span>' : '') + refTag(b) +
+        '<span class="cat-tag">' + escapeHtml(b.category || '-') + '</span>' + (allOutletsScope() ? '<span class="cat-tag">' + escapeHtml(outletLabel(b.plant)) + '</span>' : '') + refTag(b, true) +
         '<span class="st-chip ' + escapeHtml(b.status) + '">' + docsStatusLabel(b.status) + '</span></div>' +
         '<div class="pending-meta">' + escapeHtml(b.dateDisplay) + '</div></div>' +
         '<div class="pending-meta" style="margin-top:6px;"><b>' + escapeHtml(b.staff) + '</b> &middot; ' + escapeHtml(b.supervisor) + ' &middot; ' + b.items + ' item' + (b.items === 1 ? '' : 's') + '</div>' +

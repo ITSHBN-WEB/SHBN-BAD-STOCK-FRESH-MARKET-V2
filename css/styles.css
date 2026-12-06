@@ -488,6 +488,10 @@
 .ref-tag{display:inline-block;margin-left:8px;padding:3px 9px;border-radius:999px;border:1px solid var(--accent);color:var(--accent);background:#fff;
   font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;font-weight:700;letter-spacing:.04em;vertical-align:middle}
 
+.ref-tag.copyable{cursor:pointer;user-select:none;transition:background .15s ease,color .15s ease}
+.ref-tag.copyable:hover{background:var(--accent);color:#fff}
+.ref-tag.copied{background:#15803d;border-color:#15803d;color:#fff}
+
 /* Documents: clickable results + detail view */
 .doc-card{cursor:pointer;transition:border-color .15s ease,box-shadow .15s ease}
 .doc-card:hover,.doc-card:focus-visible{border-color:var(--accent);box-shadow:0 8px 22px rgba(122,47,34,.14);outline:none}
