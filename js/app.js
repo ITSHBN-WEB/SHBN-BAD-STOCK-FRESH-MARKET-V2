@@ -1303,6 +1303,14 @@
   // summed duplicate-PLU totals are only rounded, not re-capped, since a
   // legitimate running total for one PLU can exceed 99.99).
   var MAX_QTY = 99.99;
+  // Decimal quantities are only valid for weighed items (KG). Counted items
+  // (EA, PC, etc.) must be whole numbers. An empty UOM (PLU not in the
+  // masterlist) is not blocked, since it is corrected later in PLU Problems.
+  var DECIMAL_UOM_MSG = 'This item is counted by piece, so the quantity must be a whole number. Decimals are only allowed for KG.';
+  function decimalNotAllowed(uom, qty){
+    var u = String(uom || '').trim().toUpperCase();
+    return !!u && u !== 'KG' && Math.abs(qty - Math.round(qty)) > 1e-9;
+  }
   function roundQty(val){
     return Math.round(val * 100) / 100;
   }
@@ -1354,8 +1362,10 @@
     }
 
     var match = masterlistByPlu[plu];
+    document.getElementById('qtyInput').step = '0.01';
 
     if(match){
+      document.getElementById('qtyInput').step = decimalNotAllowed(match.uom, 0.5) ? '1' : '0.01';
       currentLookup = { plu: plu, description: match.description, material: match.material, uom: match.uom, category: match.category, unmatched: false };
       previewEl.innerHTML =
         '<div class="lookup-preview">' +
@@ -1437,6 +1447,10 @@
     }
     if(qty > MAX_QTY){
       alert('Maximum quantity allowed is ' + MAX_QTY + '.');
+      return;
+    }
+    if(decimalNotAllowed(currentLookup.uom, qty)){
+      alert(DECIMAL_UOM_MSG);
       return;
     }
     qty = roundQty(qty); // accepts up to 3 decimals typed, stores only 2
@@ -1538,6 +1552,11 @@
         }
         if(val > MAX_QTY){
           alert('Maximum quantity allowed is ' + MAX_QTY + '.');
+          input.value = cart[idx].entries[ei];
+          return;
+        }
+        if(decimalNotAllowed(cart[idx].uom, val)){
+          alert(DECIMAL_UOM_MSG);
           input.value = cart[idx].entries[ei];
           return;
         }
@@ -1714,6 +1733,10 @@
           var v = parseFloat(inputs[i].value);
           if(!v || v <= 0 || v > MAX_QTY){
             overlay.querySelector('.lq-err').textContent = 'Each quantity must be between 0.01 and ' + MAX_QTY + '.';
+            return;
+          }
+          if(decimalNotAllowed(item.uom, v)){
+            overlay.querySelector('.lq-err').textContent = DECIMAL_UOM_MSG;
             return;
           }
           vals.push(roundQty(v));
@@ -2730,6 +2753,11 @@
           input.value = pendingDraft[key].items[idx].qty;
           return;
         }
+        if(decimalNotAllowed(pendingDraft[key].items[idx].uom, val)){
+          alert(DECIMAL_UOM_MSG);
+          input.value = pendingDraft[key].items[idx].qty;
+          return;
+        }
         val = roundQty(val);
         pendingDraft[key].items[idx].qty = val;
         pendingDraft[key].items[idx].dirty = true;
@@ -2953,6 +2981,10 @@
     if(!plu){ statusEl.innerHTML = '<div class="status err">Enter a PLU code.</div>'; return; }
     if(!qty || qty <= 0){ statusEl.innerHTML = '<div class="status err">Enter a valid quantity.</div>'; return; }
     if(qty > MAX_QTY){ statusEl.innerHTML = '<div class="status err">Maximum quantity allowed is ' + MAX_QTY + '.</div>'; return; }
+    var matchForUom = masterlistByPlu[plu];
+    if(decimalNotAllowed(matchForUom ? matchForUom.uom : '', qty)){
+      statusEl.innerHTML = '<div class="status err">' + DECIMAL_UOM_MSG + '</div>'; return;
+    }
     qty = roundQty(qty); // accepts up to 3 decimals typed, stores only 2
 
     var match = masterlistByPlu[plu];
