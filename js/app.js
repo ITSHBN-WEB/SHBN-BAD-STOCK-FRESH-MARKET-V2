@@ -684,7 +684,7 @@
             key_in_date: new Date().toISOString(),
             status: 'keyed_in'
           })
-          .eq('batch_id', txnId);
+          .eq('batch_id', txnId).then(function(r){ recentCompletedAt = 0; return r; });
       })
       .then(function(res){
         if(res.error) throw new Error(res.error.message);
@@ -1224,21 +1224,67 @@
     if(problem) problem.textContent = String((problemPlus || []).length || 0);
     gdUpdateRecordCounts();
   }
+  // Recently completed (keyed-in) records for the dashboard's Recent Activity.
+  var recentCompleted = [];
+  var recentCompletedAt = 0;
+  var recentCompletedBusy = false;
+  function loadRecentCompleted(force){
+    if(recentCompletedBusy || !currentOutletPlant) return;
+    if(!force && Date.now() - recentCompletedAt < 20000) return;
+    recentCompletedBusy = true;
+    function fetchTable(table, type){
+      return sb.from(table)
+        .select('batch_id, category, staff, key_in_date, ref_no')
+        .eq('status', 'keyed_in')
+        .eq('plant', currentOutletPlant)
+        .not('key_in_date', 'is', null)
+        .order('key_in_date', { ascending: false })
+        .limit(60)
+        .then(function(res){
+          if(res.error) throw new Error(res.error.message);
+          var seen = {}, out = [];
+          res.data.forEach(function(r){
+            if(!seen[r.batch_id]){
+              seen[r.batch_id] = { type: type, category: r.category, staff: r.staff, when: r.key_in_date, count: 0 };
+              out.push(seen[r.batch_id]);
+            }
+            seen[r.batch_id].count++;
+          });
+          return out.slice(0, 5);
+        });
+    }
+    Promise.all([fetchTable('bad_stock_fresh_market', 'fm'), fetchTable('bad_stock_goods', 'gd')])
+      .then(function(parts){
+        recentCompleted = parts[0].concat(parts[1]);
+        recentCompletedAt = Date.now();
+        recentCompletedBusy = false;
+        renderHomeRecentActivity();
+      })
+      .catch(function(){ recentCompletedBusy = false; });
+  }
+  function activityStamp(iso){
+    var d = new Date(iso);
+    if(isNaN(d.getTime())) return '';
+    return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ' ' + d.toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit', hour12: true });
+  }
   function renderHomeRecentActivity(){
     var container = document.getElementById('homeRecentActivity');
     if(!container) return;
     var rows = [];
+    (recentCompleted || []).forEach(function(c){
+      rows.push({ type:c.type, category:c.category, staff:c.staff, when:c.when || '', display:'Completed ' + activityStamp(c.when), count:c.count, done:true });
+    });
     (pendingEntries || []).forEach(function(b){
       var d = pendingDraft[pendingKey(b)];
       if(d && d.submitted) return;
-      rows.push({ type:'fm', category:b.category, staff:b.staff, when:b.entryDate || '', display:b.dateDisplay, count:(b.items || []).length });
+      rows.push({ type:'fm', category:b.category, staff:b.staff, when:b.entryDate || '', display:'New entry ' + (b.dateDisplay || ''), count:(b.items || []).length });
     });
     (gdPending || []).forEach(function(b){
       var d = gdDraft[b.txnId];
       if(d && d.submitted) return;
-      rows.push({ type:'gd', category:b.category, staff:b.staff, when:b.entryDate || '', display:b.dateDisplay, count:(b.items || []).length });
+      rows.push({ type:'gd', category:b.category, staff:b.staff, when:b.entryDate || '', display:'New entry ' + (b.dateDisplay || ''), count:(b.items || []).length });
     });
-    rows.sort(function(a, b){ return String(b.when).localeCompare(String(a.when)); });
+    rows.sort(function(a, b){ return (Date.parse(b.when) || 0) - (Date.parse(a.when) || 0); });
     rows = rows.slice(0, 5);
     if(!rows.length){
       container.innerHTML = '<div class="activity-empty"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>No recent disposal activity to show.</div>';
@@ -1263,6 +1309,7 @@
       greetEl.textContent = (h < 12 ? 'Good morning' : (h < 18 ? 'Good afternoon' : 'Good evening')) + ', welcome back.';
     }
     updateHomeCounts(); renderHomeRecentActivity();
+    loadRecentCompleted(false);
   }
 
   // ================= NEW ENTRY =================
@@ -5274,7 +5321,7 @@
       return gdPersistDraft(key).then(function(){
         return sb.from('bad_stock_goods').update({
           material_document: doc, key_in_by: by, key_in_date: new Date().toISOString(), status: 'keyed_in'
-        }).eq('batch_id', key);
+        }).eq('batch_id', key).then(function(r){ recentCompletedAt = 0; return r; });
       }).then(function(res){
         if(res.error) throw new Error(res.error.message);
         d.submitted = gdPrintData(batch, doc, by, d.items);
