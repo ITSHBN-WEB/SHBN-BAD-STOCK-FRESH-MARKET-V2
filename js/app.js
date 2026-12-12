@@ -163,9 +163,13 @@
     });
   }
 
-  function submitGroupToSupabase(plant, category, staff, supervisor, checkedBy, status, groupItems, submissionId, entryDate){
+  // forceNew = true: a New Entry submit always starts its own batch (own Reference
+  // Number), even when the same staff/supervisor already submitted today.
+  function submitGroupToSupabase(plant, category, staff, supervisor, checkedBy, status, groupItems, submissionId, entryDate, forceNew){
     var when = entryDate ? new Date(entryDate) : new Date();
-    return findBatchForDay(plant, category, staff, supervisor, checkedBy, status, when)
+    return (forceNew === 'submission' ? findBatchForRow({ plant: plant, submission_id: submissionId }, category)
+            : forceNew ? Promise.resolve(null)
+            : findBatchForDay(plant, category, staff, supervisor, checkedBy, status, when))
       .then(function(existing){
         // A brand-new pending batch gets a Reference Number; stacking onto an existing
         // batch keeps whatever that batch already has (older batches have none).
@@ -246,7 +250,7 @@
         var isUnresolved = key === '__UNRESOLVED__';
         var category = isUnresolved ? null : key;
         var status = isUnresolved ? 'unresolved' : 'pending';
-        return submitGroupToSupabase(outlet, category, staff, supervisor, checkedBy, status, groups[key], submissionId, entryDate)
+        return submitGroupToSupabase(outlet, category, staff, supervisor, checkedBy, status, groups[key], submissionId, entryDate, true)
           .then(function(){ doneKeys[key] = true; });
       });
     }, Promise.resolve()).then(function(){
@@ -267,6 +271,26 @@
   // same-day/staff/supervisor stacking rule used at submission time, but
   // anchored to each row's own entry_date rather than "today", since a
   // PLU might get fixed days after it was originally scanned.
+  // Finds the pending batch that belongs to the same New Entry submission (same
+  // submission_id) as an unresolved row, so a resolved PLU rejoins its own entry
+  // and never another entry made by the same staff. Legacy rows with no
+  // submission_id fall back to the old same-day rule.
+  function findBatchForRow(row, category){
+    if(!row.submission_id){
+      return findBatchForDay(row.plant, category, row.staff, row.supervisor, row.checked_by, 'pending', row.entry_date);
+    }
+    var q = sb.from('bad_stock_fresh_market')
+      .select('batch_id, plu_code, quantity, id, ref_no')
+      .eq('status', 'pending')
+      .eq('plant', row.plant)
+      .eq('submission_id', row.submission_id);
+    q = category ? q.eq('category', category) : q.is('category', null);
+    return q.then(function(res){
+      if(res.error) throw new Error(res.error.message);
+      if(!res.data.length) return null;
+      return { batchId: res.data[0].batch_id, existingRows: res.data };
+    });
+  }
   function resolveUnresolvedRowsForPlu(plu, description, material, uom, category){
     return sb.from('bad_stock_fresh_market')
       .select('*')
@@ -285,7 +309,9 @@
         rows.forEach(function(row){
           var day = new Date(row.entry_date);
           day.setHours(0, 0, 0, 0);
-          var groupKey = row.plant + '||' + row.staff + '||' + row.supervisor + '||' + (row.checked_by || '') + '||' + day.toISOString();
+          var groupKey = row.submission_id
+            ? ('S||' + row.plant + '||' + row.submission_id)
+            : (row.plant + '||' + row.staff + '||' + row.supervisor + '||' + (row.checked_by || '') + '||' + day.toISOString());
           if(!groups[groupKey]) groups[groupKey] = [];
           groups[groupKey].push(row);
         });
@@ -296,7 +322,7 @@
             var groupRows = groups[gKey];
             var first = groupRows[0];
 
-            return findBatchForDay(first.plant, category, first.staff, first.supervisor, first.checked_by, 'pending', first.entry_date)
+            return findBatchForRow(first, category)
               .then(function(existing){
                var refP = existing ? Promise.resolve(existing.existingRows[0].ref_no || null) : genRefNo(first.plant, '01');
                return refP.then(function(refNo){
@@ -500,6 +526,13 @@
   // batchInfo's category/staff/supervisor + fixed plant/sloc/reason so
   // they match the rest of the batch), and deletes rows that were removed
   // from the draft (present in Supabase but no longer in items).
+  // Filled by saveITEntryDraftToSupabase when Add PLU items were routed to another category.
+  var routedToCategory = [];
+  function routedNoticeText(){
+    return routedToCategory.map(function(r){
+      return r.plu + (r.description ? ' (' + r.description + ')' : '') + ' belongs to ' + r.category + ', not ' + r.from + '.';
+    }).join('\n') + '\n\nIt was successfully added to the ' + (routedToCategory.length === 1 ? routedToCategory[0].category : 'correct category') + ' record.';
+  }
   function saveITEntryDraftToSupabase(txnId, items, batchInfo){
     var existingIds = items.filter(function(it){ return it.id; }).map(function(it){ return it.id; });
 
@@ -515,7 +548,14 @@
     // get routed to the outlet's unresolved bucket via the same
     // find-or-create-by-day logic New Entry uses, then removed from this
     // batch's local item list entirely once that succeeds.
-    var newMatchedItems = items.filter(function(it){ return it.isNew && !it.unmatched; });
+    // A PLU added to the wrong category (e.g. a Local Vege PLU added to an Import
+    // Vege record) is not saved here: it is routed to the correct category record
+    // of the same entry, and the user is told after saving.
+    routedToCategory = [];
+    var wrongCatItems = items.filter(function(it){
+      return it.isNew && !it.unmatched && it.category && batchInfo.category && it.category !== batchInfo.category;
+    });
+    var newMatchedItems = items.filter(function(it){ return it.isNew && !it.unmatched && wrongCatItems.indexOf(it) === -1; });
     var newUnmatchedItems = items.filter(function(it){ return it.isNew && it.unmatched; });
 
     // Keep a reference to the actual new item objects (not just plain
@@ -550,6 +590,29 @@
       };
     });
 
+    function batchSubmissionId(){
+      var sid = null;
+      items.some(function(it){ if(it.id && it.submissionId){ sid = it.submissionId; return true; } return false; });
+      return sid || ('S' + Date.now() + '-' + Math.random().toString(36).substring(2, 6).toUpperCase());
+    }
+    function routeWrongCategory(){
+      if(!wrongCatItems.length) return Promise.resolve(true);
+      var sid = batchSubmissionId();
+      var byCat = {};
+      wrongCatItems.forEach(function(it){ (byCat[it.category] = byCat[it.category] || []).push(it); });
+      return Object.keys(byCat).reduce(function(chain, cat){
+        return chain.then(function(){
+          return submitGroupToSupabase(currentOutletPlant, cat, batchInfo.staff, batchInfo.supervisor, batchInfo.checkedBy, 'pending', byCat[cat], sid, batchInfo.entryDate, 'submission')
+            .then(function(){
+              byCat[cat].forEach(function(it){
+                routedToCategory.push({ plu: it.plu, description: it.description, category: cat, from: batchInfo.category });
+                var i = items.indexOf(it); if(i > -1) items.splice(i, 1);
+              });
+            });
+        });
+      }, Promise.resolve());
+    }
+
     return sb.from('bad_stock_fresh_market').select('id').eq('batch_id', txnId)
       .then(function(res){
         if(res.error) throw new Error(res.error.message);
@@ -575,7 +638,9 @@
       })
       .then(function(results){
         results.forEach(function(r){ if(r.error) throw new Error(r.error.message); });
-
+        return routeWrongCategory();
+      })
+      .then(function(){
         if(!newUnmatchedItems.length) return true;
 
         // Reuse this batch's own submission_id (from an existing row)
@@ -3037,6 +3102,7 @@
         description: description,
         material: match ? match.material : '',
         uom: match ? match.uom : '',
+        category: match ? match.category : null,
         qty: qty,
         isNew: true,
         unmatched: !match
@@ -3078,11 +3144,17 @@
     persistPendingDraft(key)
       .then(function(){
         delete editMode[key];
-        renderPendingListFiltered(); // reflects any item routed away to Problem PLUs
+        var routedMsg = routedToCategory.length ? routedNoticeText() : '';
+        renderPendingListFiltered();
         var freshStatusEl = document.getElementById('pendingSaveStatus_' + safeKey);
         if(freshStatusEl){
           freshStatusEl.innerHTML = '<div class="status ok">Changes saved.</div>';
           setTimeout(function(){ freshStatusEl.innerHTML = ''; }, 1500);
+        }
+        if(routedMsg){
+          // Reload so the record the PLU was routed to shows up, then tell the user.
+          var done = loadPendingEntries({ silent: true, force: true });
+          Promise.resolve(done).catch(function(){}).then(function(){ renderPendingListFiltered(); alert(routedMsg); });
         }
       })
       .catch(function(err){
@@ -3193,6 +3265,7 @@
             statusEl.innerHTML = '';
             hideBusy();
             renderPendingListFiltered();
+            if(routedToCategory.length) alert(routedNoticeText());
           });
       })
       .catch(function(err){
@@ -4562,7 +4635,7 @@
   // the existing pending transaction; same barcode + reason sums quantity.
   function gdSubmitToSupabase(plant, category, staff, supervisor, items){
     var when = new Date();
-    return gdDayRows(plant, category, staff, supervisor, when).then(function(rows){
+    return Promise.resolve([]).then(function(rows){ // no same-day stacking: every submit is its own entry
      var refP = rows.length ? Promise.resolve(rows[0].ref_no || null) : genRefNo(plant, '02');
      return refP.then(function(refNo){
       var batchId = rows.length ? rows[0].batch_id : gdNewId('G');
