@@ -2942,6 +2942,20 @@
   // batch (defaults to 7) via the number input in the section itself.
   var DEFAULT_SAP_CHUNK_SIZE = 7;
 
+  // One Copy button per batch. A copied batch turns green and reads "Batch N copied.
+  // Click to copy again." There is no auto-advance: the user picks each batch.
+  function sapBatchButtonsHtml(total, copiedMap, activeIdx, onclickFn, key, disabled){
+    var html = '<div class="btn-row" style="flex-wrap:wrap;">';
+    for(var i = 0; i < total; i++){
+      var done = !!copiedMap[i];
+      html += '<button class="btn secondary"' + (disabled ? ' disabled' : '') +
+        ' style="' + (done ? 'background:#e6f4ea;border-color:#2f7d4f;color:#1f5d38;' : '') + (i === activeIdx && !done ? 'outline:2px solid var(--accent, #7a2530);' : '') + '"' +
+        ' onclick="' + onclickFn + '(\'' + key + '\',' + i + ')">' +
+        (done ? '&#10003; Batch ' + (i + 1) + ' copied. Click to copy again.' : 'Copy Batch ' + (i + 1)) + '</button>';
+    }
+    return html + '</div>';
+  }
+
   function sapTotalChunks(draft){
     var size = draft.sapChunkSize || DEFAULT_SAP_CHUNK_SIZE;
     return Math.max(1, Math.ceil(draft.items.length / size));
@@ -2987,11 +3001,7 @@
       '</div>' +
       '<table><thead><tr><th>Material</th><th>Qty</th><th>UOM</th><th>Plant</th><th>SLoc</th><th>Reason</th></tr></thead>' +
       '<tbody>' + rowsHtml + '</tbody></table>' +
-      '<div class="btn-row">' +
-        '<button class="btn ghost" ' + (draft.sapChunkIndex <= 0 ? 'disabled' : '') + ' onclick="sapChunkPrev(\'' + key + '\')">Prev</button>' +
-        '<button class="btn secondary" onclick="copySapChunk(\'' + key + '\')">' + (thisCopied ? 'Copy Again' : 'Copy Batch') + '</button>' +
-        '<button class="btn ghost" ' + (draft.sapChunkIndex >= totalChunks - 1 ? 'disabled' : '') + ' onclick="sapChunkNext(\'' + key + '\')">Next</button>' +
-      '</div>' +
+      sapBatchButtonsHtml(totalChunks, copiedMap, draft.sapChunkIndex, 'copySapChunk', key, false) +
       '<div id="sapCopyStatus_' + safeKey + '">' +
         (draft.sapNotice ? '<div class="status ok">' + escapeHtml(draft.sapNotice) + '</div>' : '') +
       '</div>';
@@ -3023,8 +3033,9 @@
     renderPendingListFiltered();
   }
 
-  function copySapChunk(key){
+  function copySapChunk(key, idx){
     var draft = pendingDraft[key];
+    draft.sapChunkIndex = idx || 0; // the clicked batch is the one shown and copied
     var size = draft.sapChunkSize || DEFAULT_SAP_CHUNK_SIZE;
     var start = (draft.sapChunkIndex || 0) * size;
     var chunkItems = draft.items.slice(start, start + size);
@@ -3041,13 +3052,7 @@
         var copiedIdx = draft.sapChunkIndex || 0;
         draft.sapCopied[copiedIdx] = true;
         var total = sapTotalChunks(draft);
-        draft.sapNotice = 'Copied batch ' + (copiedIdx + 1) + ' of ' + total + ' (' + chunkItems.length + ' row' + (chunkItems.length === 1 ? '' : 's') + ').';
-        if(copiedIdx < total - 1){
-          draft.sapChunkIndex = copiedIdx + 1; // auto-advance, ready for the next paste
-          draft.sapNotice += ' Moved to batch ' + (copiedIdx + 2) + '.';
-        } else {
-          draft.sapNotice += ' That was the last batch.';
-        }
+        draft.sapNotice = '';
         renderPendingListFiltered();
       })
       .catch(function(err){
@@ -5371,11 +5376,7 @@
         '<input type="number" min="1" max="50" step="1" value="' + size + '" style="width:60px;padding:5px 8px;" onchange="gdSetSapChunk(\'' + key + '\', this.value)"></span>' +
       '</div>' +
       '<table><thead><tr><th>Material</th><th>Qty</th><th>UOM</th><th>Plant</th><th>SLoc</th><th>Reason</th></tr></thead><tbody>' + rowsHtml + '</tbody></table>' +
-      '<div class="btn-row">' +
-        '<button class="btn ghost" ' + (d.sapChunkIndex <= 0 ? 'disabled' : '') + ' onclick="gdSapPrev(\'' + key + '\')">Prev</button>' +
-        '<button class="btn secondary"' + (gdUomLocked(d) ? ' disabled' : '') + ' onclick="gdCopySap(\'' + key + '\')">' + (thisCopied ? 'Copy Again' : 'Copy Batch') + '</button>' +
-        '<button class="btn ghost" ' + (d.sapChunkIndex >= total - 1 ? 'disabled' : '') + ' onclick="gdSapNext(\'' + key + '\')">Next</button>' +
-      '</div>' +
+      sapBatchButtonsHtml(total, copiedMap, d.sapChunkIndex, 'gdCopySap', key, gdUomLocked(d)) +
       '<div id="gdSapStatus_' + safeKey + '">' + (d.sapNotice ? gdOkHtml(d.sapNotice) : '') + '</div>';
   }
   function gdSetSapChunk(key, value){
@@ -5386,9 +5387,10 @@
   }
   function gdSapPrev(key){ var d = gdDraft[key]; d.sapChunkIndex = Math.max(0, (d.sapChunkIndex || 0) - 1); d.sapNotice = ''; gdRenderPendingFiltered(); }
   function gdSapNext(key){ var d = gdDraft[key]; d.sapChunkIndex = Math.min(gdSapTotalChunks(d) - 1, (d.sapChunkIndex || 0) + 1); d.sapNotice = ''; gdRenderPendingFiltered(); }
-  function gdCopySap(key){
+  function gdCopySap(key, batchIdx){
     var d = gdDraft[key];
     if(gdUomLocked(d)) return;
+    d.sapChunkIndex = batchIdx || 0; // the clicked batch is the one shown and copied
     var size = d.sapChunkSize || GD_SAP_CHUNK;
     var chunk = d.items.slice((d.sapChunkIndex || 0) * size, (d.sapChunkIndex || 0) * size + size);
     var st = document.getElementById('gdSapStatus_' + gdSafe(key));
@@ -5400,9 +5402,7 @@
       var idx = d.sapChunkIndex || 0;
       d.sapCopied[idx] = true;
       var total = gdSapTotalChunks(d);
-      d.sapNotice = 'Copied batch ' + (idx + 1) + ' of ' + total + ' (' + chunk.length + ' row' + (chunk.length === 1 ? '' : 's') + ').';
-      if(idx < total - 1){ d.sapChunkIndex = idx + 1; d.sapNotice += ' Moved to batch ' + (idx + 2) + '.'; }
-      else d.sapNotice += ' That was the last batch.';
+      d.sapNotice = '';
       gdRenderPendingFiltered();
     }).catch(function(err){
       st.innerHTML = gdErrHtml('Copy failed: ' + err.message);
