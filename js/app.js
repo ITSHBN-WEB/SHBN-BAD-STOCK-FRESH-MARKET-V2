@@ -2949,9 +2949,9 @@
     for(var i = 0; i < total; i++){
       var done = !!copiedMap[i];
       html += '<button class="btn secondary"' + (disabled ? ' disabled' : '') +
-        ' style="' + (done ? 'background:#e6f4ea;border-color:#2f7d4f;color:#1f5d38;' : '') + (i === activeIdx && !done ? 'outline:2px solid var(--accent, #7a2530);' : '') + '"' +
+        ' style="' + (done ? 'background:#e6f4ea;border-color:#2f7d4f;color:#1f5d38;line-height:1.25;text-align:center;' : '') + (i === activeIdx && !done ? 'outline:2px solid var(--accent, #7a2530);' : '') + '"' +
         ' onclick="' + onclickFn + '(\'' + key + '\',' + i + ')">' +
-        (done ? '&#10003; Batch ' + (i + 1) + ' copied. Click to copy again.' : 'Copy Batch ' + (i + 1)) + '</button>';
+        (done ? '&#10003; Batch ' + (i + 1) + ' copied.<br>Click to copy again.' : 'Copy Batch ' + (i + 1)) + '</button>';
     }
     return html + '</div>';
   }
