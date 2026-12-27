@@ -66,11 +66,16 @@
   // maps it into the same shape lookupPlu()/renderPendingAddPreview()
   // already expect ({plu, description, material, uom}), so nothing else
   // in the app needs to change for this swap.
+  var inactivePlus = {}; // PLUs an admin has deactivated: hidden from scanning and lookups
   function getMasterlistFromSupabase(){
     return sb.from('masterlist').select('*')
       .then(function(res){
         if(res.error) throw new Error(res.error.message);
-        return res.data.map(function(row){
+        inactivePlus = {};
+        return res.data.filter(function(row){
+          if(row.active === false){ inactivePlus[String(row.plu_code).trim()] = true; return false; }
+          return true;
+        }).map(function(row){
           return { plu: row.plu_code, description: row.description, material: row.material, uom: row.uom, category: row.category };
         });
       });
@@ -89,7 +94,7 @@
 
         if(res.data && res.data.length){
           return sb.from('masterlist')
-            .update({ description: description, material: material, uom: uom, category: category })
+            .update({ description: description, material: material, uom: uom, category: category, active: true })
             .eq('plu_code', plu)
             .then(function(updRes){
               if(updRes.error) throw new Error(updRes.error.message);
@@ -1497,7 +1502,7 @@
     if(!unmatchedConfirmed){
       previewEl.innerHTML =
         '<div class="lookup-preview notfound">' +
-        '⚠ PLU "' + escapeHtml(plu) + '" was not found in the Masterlist. Please double-check the code before proceeding.' +
+        (inactivePlus[plu] ? '⚠ PLU "' + escapeHtml(plu) + '" has been deactivated by Admin. Please double-check the code, or ask Admin.' : '⚠ PLU "' + escapeHtml(plu) + '" was not found in the Masterlist. Please double-check the code before proceeding.') +
         '<div class="btn-row" style="margin-top:10px;">' +
         '<button type="button" class="btn ghost" onclick="confirmUnmatchedPlu()">Proceed anyway</button>' +
         '</div></div>';
@@ -4073,24 +4078,90 @@
                          : sb.from('masterlist').select('*').eq('plu_code', raw).limit(MASTER_LIST_MAX);
     Promise.all([byCode, byName]).then(function(rs){
       var err = rs[0].error || rs[1].error; if(err) throw new Error(err.message);
-      var seen = {}, rows = [];
-      rs[0].data.concat(rs[1].data).forEach(function(x){ var k = x.id != null ? 'i' + x.id : x.plu_code + '|' + x.material; if(!seen[k]){ seen[k] = 1; rows.push(x); } });
-      masterlistFound = rows.slice(0, MASTER_LIST_MAX);
-      if(!rows.length){ statusEl.innerHTML = '<div class="status err">No masterlist item found for "' + escapeHtml(raw) + '".</div>'; return; }
-      statusEl.innerHTML = '<div class="status ok">' + rows.length + ' record' + (rows.length === 1 ? '' : 's') + ' found' + (rows.length >= MASTER_LIST_MAX ? ' (showing the first ' + MASTER_LIST_MAX + ', narrow the search to see others)' : '') + '. Select one to edit.</div>';
-      listEl.innerHTML = masterlistFound.map(function(x, i){
-        return '<div class="card"><div class="ml-pick"><div><div class="cart-desc">' + escapeHtml(x.description || '') + '</div>' +
-          '<div class="cart-sub">PLU ' + escapeHtml(String(x.plu_code)) + ' &middot; Material ' + escapeHtml(x.material || '-') + ' &middot; ' + escapeHtml(x.category || '-') + ' &middot; UOM ' + escapeHtml(x.uom || '-') + '</div></div>' +
-          '<button class="btn ghost" onclick="masterlistPick(' + i + ')">Select</button></div></div>';
-      }).join('');
+      var rows = mlDedupe(rs[0].data.concat(rs[1].data), function(x){ return x.id != null ? 'i' + x.id : x.plu_code + '|' + x.material; }).slice(0, MASTER_LIST_MAX);
+      if(!rows.length){ statusEl.innerHTML = '<div class="status err">No masterlist item found for "' + escapeHtml(raw) + '".</div>'; return null; }
+      // Pull in every other PLU that shares a matched material code, so each group is complete.
+      var mats = mlUnique(rows.map(function(x){ return String(x.material || '').trim(); }));
+      var sib = mats.length ? sb.from('masterlist').select('*').in('material', mats).order('plu_code').limit(300) : Promise.resolve({ data: [] });
+      return sib.then(function(r2){
+        if(r2.error) throw new Error(r2.error.message);
+        masterlistFound = mlDedupe(rows.concat(r2.data), function(x){ return x.id != null ? 'i' + x.id : x.plu_code + '|' + x.material; });
+        var gCount = mlUnique(masterlistFound.map(function(x){ return String(x.material || '').trim(); })).length;
+        statusEl.innerHTML = '<div class="status ok">' + masterlistFound.length + ' record' + (masterlistFound.length === 1 ? '' : 's') + ' in ' + gCount + ' material code' + (gCount === 1 ? '' : 's') + (rows.length >= MASTER_LIST_MAX ? ' (the search matched the first ' + MASTER_LIST_MAX + ', narrow it to see others)' : '') + '. Select one to edit.</div>';
+        listEl.innerHTML = masterlistGroupsHtml();
+      });
     }).catch(function(err){ statusEl.innerHTML = '<div class="status err">Error: ' + escapeHtml(err.message) + '</div>'; });
+  }
+  function mlDedupe(arr, keyFn){
+    var seen = {}, out = [];
+    arr.forEach(function(x){ var k = keyFn(x); if(!seen[k]){ seen[k] = 1; out.push(x); } });
+    return out;
+  }
+  function mlUnique(arr){ return arr.filter(function(v, i){ return v && arr.indexOf(v) === i; }); }
+  // Results grouped by material code: one card per material, one row per PLU.
+  function masterlistGroupsHtml(){
+    var groups = {}, order = [];
+    masterlistFound.forEach(function(x, i){
+      var m = String(x.material || '').trim() || '(no material code)';
+      if(!groups[m]){ groups[m] = []; order.push(m); }
+      groups[m].push(i);
+    });
+    return order.map(function(m){
+      var idxs = groups[m];
+      return '<div class="card ml-group"><div class="ml-group-head"><b>Material ' + escapeHtml(m) + '</b><span class="pending-meta">' + idxs.length + ' PLU code' + (idxs.length === 1 ? '' : 's') + '</span></div>' +
+        idxs.map(function(i){
+          var x = masterlistFound[i], off = x.active === false;
+          return '<div class="ml-row' + (off ? ' off' : '') + '"><div><div class="cart-desc">' + escapeHtml(x.description || '') + (off ? '<span class="ml-off-chip">Inactive</span>' : '') + '</div>' +
+            '<div class="cart-sub">PLU ' + escapeHtml(String(x.plu_code)) + ' &middot; ' + escapeHtml(x.category || '-') + ' &middot; UOM ' + escapeHtml(x.uom || '-') + '</div></div>' +
+            '<button class="btn ghost" onclick="masterlistPick(' + i + ')">Select</button></div>';
+        }).join('') + '</div>';
+    }).join('');
+  }
+  // Bar shown above the editor: back to results + one chip per PLU sharing this material.
+  function masterlistPickBarHtml(){
+    var r = masterlistSearchResult, mat = String(r.material || '').trim();
+    var html = '<button class="btn ghost" style="margin-bottom:12px;" onclick="masterlistBackToResults()">&larr; Back to results</button>';
+    var chips = masterlistFound.map(function(x, i){ return { x: x, i: i }; }).filter(function(o){ return mat && String(o.x.material || '').trim() === mat; });
+    if(chips.length > 1){
+      html += '<div class="pending-meta" style="margin-bottom:6px;">Same material code ' + escapeHtml(mat) + ' &mdash; tap a PLU to edit it:</div><div class="ml-chips">' +
+        chips.map(function(o){
+          var on = o.x.id === r.id;
+          return '<button class="ml-chip' + (on ? ' on' : '') + (o.x.active === false ? ' off' : '') + '" onclick="masterlistPick(' + o.i + ')">PLU ' + escapeHtml(String(o.x.plu_code)) + '</button>';
+        }).join('') + '</div>';
+    }
+    return html;
+  }
+  function masterlistBackToResults(){
+    masterlistSearchResult = null; masterlistEditMode = false; masterlistConfirmMode = false; masterlistEditValues = null;
+    document.getElementById('masterlistSearchResult').innerHTML = '';
+    document.getElementById('masterlistSearchList').innerHTML = masterlistGroupsHtml();
   }
   function masterlistPick(i){
     var x = masterlistFound[i]; if(!x) return;
-    masterlistSearchResult = x; masterlistEditMode = false; masterlistConfirmMode = false;
-    document.getElementById('masterlistSearchList').innerHTML = '<button class="btn ghost" style="margin-bottom:12px;" onclick="searchMasterlistItem()">&larr; Back to results</button>';
+    masterlistSearchResult = x; masterlistEditMode = false; masterlistConfirmMode = false; masterlistEditValues = null;
+    document.getElementById('masterlistSearchList').innerHTML = masterlistPickBarHtml();
     renderMasterlistSearchResult();
-    document.getElementById('masterlistSearchResult').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  function masterlistToggleActive(){
+    var r = masterlistSearchResult; if(!r) return;
+    var makeActive = r.active === false;
+    if(!confirm((makeActive ? 'Reactivate' : 'Deactivate') + ' PLU ' + r.plu_code + ' (' + (r.description || '') + ')?\n\n' +
+      (makeActive ? 'It will be available for scanning in New Entry again.' : 'It will no longer be found when scanning in New Entry. Existing records are not changed. You can reactivate it any time.'))) return;
+    var st = document.getElementById('masterlistActiveStatus');
+    if(st) st.innerHTML = '<div class="status ok"><span class="spinner"></span> Saving...</div>';
+    sb.from('masterlist').update({ active: makeActive }).eq('id', r.id).then(function(res){
+      if(res.error) throw new Error(res.error.message);
+      r.active = makeActive;
+      return getMasterlistFromSupabase();
+    }).then(function(list){
+      masterlist = list; masterlistByPlu = {};
+      list.forEach(function(item){ masterlistByPlu[String(item.plu).trim()] = item; });
+      document.getElementById('masterlistSearchList').innerHTML = masterlistPickBarHtml();
+      renderMasterlistSearchResult();
+      document.getElementById('masterlistSearchStatus').innerHTML = '<div class="status ok">PLU ' + escapeHtml(r.plu_code) + (makeActive ? ' reactivated.' : ' deactivated.') + '</div>';
+    }).catch(function(err){
+      if(st) st.innerHTML = '<div class="status err">Error: ' + escapeHtml(err.message) + '</div>';
+    });
   }
 
   function renderMasterlistSearchResult(){
@@ -4119,7 +4190,10 @@
         '<div class="row"><span>Material</span><b>' + escapeHtml(r.material) + '</b></div>' +
         '<div class="row"><span>UOM</span><b>' + escapeHtml(r.uom) + '</b></div>' +
         '<div class="row"><span>Category</span><b>' + escapeHtml(r.category || '\u2014') + '</b></div>' +
-        '</div>';
+        '<div class="row"><span>Status</span><b>' + (r.active === false ? 'Inactive' : 'Active') + '</b></div>' +
+        '</div>' +
+        '<div class="btn-row"><button class="btn ' + (r.active === false ? '' : 'danger') + '" onclick="masterlistToggleActive()">' + (r.active === false ? 'Reactivate this PLU' : 'Deactivate this PLU') + '</button></div>' +
+        '<div id="masterlistActiveStatus"></div>';
     } else {
       if(masterlistConfirmMode){
         // Review step: before / after side by side, what changed, then Confirm.
@@ -4245,7 +4319,8 @@
         masterlistByPlu = {};
         list.forEach(function(item){ masterlistByPlu[String(item.plu).trim()] = item; });
 
-        masterlistSearchResult = { id: rowId, plu_code: newPlu, description: vals.description, material: vals.material, uom: vals.uom, category: vals.category };
+        Object.assign(masterlistSearchResult, { plu_code: newPlu, description: vals.description, material: vals.material, uom: vals.uom, category: vals.category });
+        document.getElementById('masterlistSearchList').innerHTML = masterlistPickBarHtml();
         masterlistEditMode = false;
         masterlistConfirmMode = false;
         masterlistEditValues = null;
@@ -4523,15 +4598,21 @@
 
   // Exact EAN first; if nothing, exact Material (which can return several
   // rows - one per sales unit - so the person picks the right one).
+  var gdLookupHadInactive = false; // true when the last lookup only found deactivated rows
   function gdLookup(code){
+    function live(rows){
+      var on = rows.filter(function(r){ return r.active !== false; });
+      gdLookupHadInactive = !on.length && rows.length > 0;
+      return on;
+    }
     return sb.from('goods_masterlist').select('*').eq('ean', code).limit(25)
       .then(function(res){
         if(res.error) throw new Error(res.error.message);
-        if(res.data.length) return res.data;
+        if(res.data.length) return live(res.data);
         return sb.from('goods_masterlist').select('*').eq('material', code).order('sales_unit').limit(50)
           .then(function(r2){
             if(r2.error) throw new Error(r2.error.message);
-            return r2.data;
+            return live(r2.data);
           });
       });
   }
@@ -4548,7 +4629,7 @@
     gdLookup(code).then(function(rows){
       if(token !== gdSearchToken) return;
       if(!rows.length){
-        hint.innerHTML = gdErrHtml('No product found for "' + code + '". Ask Admin to add it to the Goods masterlist.');
+        hint.innerHTML = gdErrHtml(gdLookupHadInactive ? 'Product code "' + code + '" has been deactivated by Admin. Please check the code, or ask Admin.' : 'No product found for "' + code + '". Ask Admin to add it to the Goods masterlist.');
         return;
       }
       hint.innerHTML = '';
@@ -5579,7 +5660,7 @@
     var st = document.getElementById('gdAdmSaveStatus');
     st.innerHTML = '<div class="status ok"><span class="spinner"></span> Saving...</div>';
     var op = existingId
-      ? sb.from('goods_masterlist').update(rec).eq('id', existingId)
+      ? sb.from('goods_masterlist').update(Object.assign({}, rec, { active: true })).eq('id', existingId)
       : sb.from('goods_masterlist').insert([Object.assign({}, rec, { added_plant: currentOutletPlant })]);
     return op.then(function(r){
       if(r.error) throw new Error(r.error.message);
@@ -5598,17 +5679,18 @@
   }
 
   var gdAdmFound = [];
+  var gdAdmSel = null; // the row being edited (an object inside gdAdmFound)
   function gdAdminSearchClear(){
     document.getElementById('gdAdmSearchInput').value = '';
     document.getElementById('gdAdmSearchStatus').innerHTML = '';
     document.getElementById('gdAdmSearchResult').innerHTML = '';
-    gdAdmFound = [];
+    gdAdmFound = []; gdAdmSel = null;
   }
   function gdAdminSearch(){
     var raw = document.getElementById('gdAdmSearchInput').value.trim();
     var st = document.getElementById('gdAdmSearchStatus');
     var out = document.getElementById('gdAdmSearchResult');
-    out.innerHTML = '';
+    out.innerHTML = ''; gdAdmSel = null;
     if(!raw){ st.innerHTML = gdErrHtml('Enter a barcode, material or item name.'); return; }
     st.innerHTML = '<div class="status ok"><span class="spinner"></span> Searching...</div>';
     var pat = wildPattern(raw), hasWild = raw.indexOf('*') >= 0, T = 'goods_masterlist';
@@ -5622,30 +5704,160 @@
     }
     Promise.all(q).then(function(rs){
       var err = rs[0].error || rs[1].error || rs[2].error; if(err) throw new Error(err.message);
-      var seen = {}, rows = [];
-      rs[1].data.concat(rs[2].data, rs[0].data).forEach(function(x){ var k = x.id != null ? 'i' + x.id : x.material + '|' + x.ean + '|' + x.sales_unit; if(!seen[k]){ seen[k] = 1; rows.push(x); } });
-      gdAdmFound = rows.slice(0, MASTER_LIST_MAX);
-      if(!rows.length){ st.innerHTML = gdErrHtml('No Goods masterlist item found for "' + raw + '".'); return; }
-      st.innerHTML = '<div class="status ok">' + rows.length + ' record' + (rows.length === 1 ? '' : 's') + ' found' + (rows.length >= MASTER_LIST_MAX ? ' (showing the first ' + MASTER_LIST_MAX + ', narrow the search to see others)' : '') + '. Select one to edit.</div>';
-      out.innerHTML = gdAdmFound.map(function(r, i){
-        return '<div class="card"><div class="cart-desc">' + escapeHtml(r.description || '') + '</div>' +
-          '<div class="cart-sub">Material ' + escapeHtml(r.material) + ' &middot; ' + escapeHtml(r.ean || '-') + ' &middot; ' + escapeHtml(r.sales_unit || '-') +
-          ' &middot; numerator ' + (r.numerator == null ? '-' : escapeHtml(String(r.numerator))) + ' &middot; ' + escapeHtml(r.department || '-') + '</div>' +
-          '<button class="btn ghost btn-full" onclick="gdAdminLoadIntoForm(' + i + ')">Select and edit</button></div>';
-      }).join('');
+      var key = function(x){ return x.id != null ? 'i' + x.id : x.material + '|' + x.ean + '|' + x.sales_unit; };
+      var rows = mlDedupe(rs[1].data.concat(rs[2].data, rs[0].data), key).slice(0, MASTER_LIST_MAX);
+      if(!rows.length){ st.innerHTML = gdErrHtml('No Goods masterlist item found for "' + raw + '".'); return null; }
+      // Pull in every other product code sharing a matched material, so each group is complete.
+      var mats = mlUnique(rows.map(function(x){ return String(x.material || '').trim(); }));
+      var sib = mats.length ? sb.from(T).select('*').in('material', mats).order('ean').limit(300) : Promise.resolve({ data: [] });
+      return sib.then(function(r2){
+        if(r2.error) throw new Error(r2.error.message);
+        gdAdmFound = mlDedupe(rows.concat(r2.data), key);
+        var gCount = mlUnique(gdAdmFound.map(function(x){ return String(x.material || '').trim(); })).length;
+        st.innerHTML = '<div class="status ok">' + gdAdmFound.length + ' record' + (gdAdmFound.length === 1 ? '' : 's') + ' in ' + gCount + ' material code' + (gCount === 1 ? '' : 's') + (rows.length >= MASTER_LIST_MAX ? ' (the search matched the first ' + MASTER_LIST_MAX + ', narrow it to see others)' : '') + '. Select one to edit.</div>';
+        out.innerHTML = gdAdmGroupsHtml();
+      });
     }).catch(function(err){ st.innerHTML = gdErrHtml(err.message); });
   }
-  function gdAdminLoadIntoForm(i){
+  function gdAdmGroupsHtml(){
+    var groups = {}, order = [];
+    gdAdmFound.forEach(function(x, i){
+      var m = String(x.material || '').trim() || '(no material code)';
+      if(!groups[m]){ groups[m] = []; order.push(m); }
+      groups[m].push(i);
+    });
+    return order.map(function(m){
+      var idxs = groups[m];
+      return '<div class="card ml-group"><div class="ml-group-head"><b>Material ' + escapeHtml(m) + '</b><span class="pending-meta">' + idxs.length + ' product code' + (idxs.length === 1 ? '' : 's') + '</span></div>' +
+        idxs.map(function(i){
+          var r = gdAdmFound[i], off = r.active === false;
+          return '<div class="ml-row' + (off ? ' off' : '') + '"><div><div class="cart-desc">' + escapeHtml(r.description || '') + (off ? '<span class="ml-off-chip">Inactive</span>' : '') + '</div>' +
+            '<div class="cart-sub">Product code ' + escapeHtml(r.ean || '-') + ' &middot; ' + escapeHtml(r.sales_unit || '-') +
+            ' &middot; numerator ' + (r.numerator == null ? '-' : escapeHtml(String(r.numerator))) + ' &middot; ' + escapeHtml(r.department || '-') + '</div></div>' +
+            '<button class="btn ghost" onclick="gdAdminPick(' + i + ')">Select</button></div>';
+        }).join('') + '</div>';
+    }).join('');
+  }
+  function gdAdminBack(){
+    gdAdmSel = null;
+    document.getElementById('gdAdmSearchResult').innerHTML = gdAdmGroupsHtml();
+  }
+  // Editor opens in place (no tab change), with chips to jump to the other product codes of the same material.
+  // Saving goes through a before/after review step, like Fresh Market editing.
+  var gdAdmEditVals = null;   // what was typed, kept while reviewing
+  var gdAdmReviewMode = false;
+  var GD_EDIT_FIELDS = [['Material', 'material'], ['Material Description', 'description'], ['Sales Unit', 'sales_unit'],
+    ['Numerator', 'numerator'], ['Product Code', 'ean'], ['Department', 'department']];
+  function gdAdminPick(i, msg){
     var r = gdAdmFound[i]; if(!r) return;
-    document.getElementById('gdAdmMaterial').value = r.material || '';
-    document.getElementById('gdAdmDesc').value = r.description || '';
-    document.getElementById('gdAdmUnit').value = r.sales_unit || '';
-    document.getElementById('gdAdmNum').value = r.numerator == null ? '' : r.numerator;
-    document.getElementById('gdAdmEan').value = r.ean || '';
-    document.getElementById('gdAdmDept').value = r.department || '';
-    showTab('master');
-    document.getElementById('gdAdmSaveStatus').innerHTML = gdOkHtml('Loaded - change what you need, then Save.');
-    document.getElementById('gdAdmMaterial').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    gdAdmSel = r; gdAdmEditVals = null; gdAdmReviewMode = false;
+    gdAdmRender(msg);
+  }
+  function gdAdmRender(msg){
+    var r = gdAdmSel; if(!r) return;
+    var vals = gdAdmEditVals || r;
+    var norm = function(v){ return String(v == null ? '' : v).trim(); };
+    var mat = String(r.material || '').trim();
+    var chips = gdAdmFound.map(function(x, j){ return { x: x, j: j }; }).filter(function(o){ return mat && String(o.x.material || '').trim() === mat; });
+    var off = r.active === false;
+    var html = '<button class="btn ghost" style="margin-bottom:12px;" onclick="gdAdminBack()">&larr; Back to results</button>';
+    if(chips.length > 1){
+      html += '<div class="pending-meta" style="margin-bottom:6px;">Same material code ' + escapeHtml(mat) + ' &mdash; tap a product code to edit it:</div><div class="ml-chips">' +
+        chips.map(function(o){
+          return '<button class="ml-chip' + (o.x === r ? ' on' : '') + (o.x.active === false ? ' off' : '') + '" onclick="gdAdminPick(' + o.j + ')">' + escapeHtml(o.x.ean || '(no code)') + '</button>';
+        }).join('') + '</div>';
+    }
+    html += '<div class="card"><div class="pending-card-header"><div><b>Product code ' + escapeHtml(r.ean || '-') + '</b>' + (off ? '<span class="ml-off-chip">Inactive</span>' : '') + '</div></div>';
+    if(gdAdmReviewMode){
+      var changed = GD_EDIT_FIELDS.filter(function(f){ return norm(r[f[1]]) !== norm(vals[f[1]]); });
+      html += '<div class="review-banner ' + (changed.length ? 'has-changes' : 'no-changes') + '">' +
+          (changed.length
+            ? '<b>' + changed.length + ' change' + (changed.length === 1 ? '' : 's') + ' to review:</b> ' + changed.map(function(f){ return escapeHtml(f[0]); }).join(', ') + '.'
+            : '<b>No changes made.</b> Nothing differs from the current Goods masterlist entry.') +
+        '</div>' +
+        '<table class="review-table"><thead><tr><th></th><th>Before</th><th>After</th></tr></thead><tbody>' +
+        GD_EDIT_FIELDS.map(function(f){
+          var diff = norm(r[f[1]]) !== norm(vals[f[1]]);
+          return '<tr' + (diff ? ' class="changed"' : '') + '><td><b>' + escapeHtml(f[0]) + '</b></td>' +
+            '<td>' + escapeHtml(norm(r[f[1]]) || '\u2014') + '</td>' +
+            '<td>' + (diff ? '<b>' + escapeHtml(norm(vals[f[1]]) || '\u2014') + '</b>' : escapeHtml(norm(vals[f[1]]) || '\u2014')) + '</td></tr>';
+        }).join('') + '</tbody></table>' +
+        (norm(r.ean) !== norm(vals.ean) ? '<div class="status err" style="margin-top:8px;">The Product Code itself is changing from ' + escapeHtml(norm(r.ean)) + ' to ' + escapeHtml(norm(vals.ean)) + '. This changes how it is scanned.</div>' : '') +
+        '<div class="btn-row">' +
+          '<button class="btn ghost" onclick="gdAdminReviewBack()">Back to edit</button>' +
+          '<button class="btn" id="gdE_confirm" onclick="gdAdminConfirmSave()"' + (changed.length ? '' : ' disabled') + '>Confirm &amp; Save</button>' +
+        '</div>';
+    } else {
+      html +=
+        '<label>Material</label><input type="text" id="gdE_mat" value="' + escapeHtml(norm(vals.material)) + '">' +
+        '<label>Material Description</label><input type="text" id="gdE_desc" value="' + escapeHtml(norm(vals.description)) + '">' +
+        '<label>Sales Unit</label><input type="text" id="gdE_unit" value="' + escapeHtml(norm(vals.sales_unit)) + '">' +
+        '<label>Numerator</label><input type="number" id="gdE_num" value="' + escapeHtml(norm(vals.numerator)) + '">' +
+        '<label>Product Code</label><input type="text" id="gdE_ean" value="' + escapeHtml(norm(vals.ean)) + '">' +
+        '<label>Department</label><input type="text" id="gdE_dept" value="' + escapeHtml(norm(vals.department)) + '">' +
+        '<button class="btn btn-full" id="gdE_save" onclick="gdAdminSaveEdit()">Review Changes</button>' +
+        '<button class="btn ' + (off ? '' : 'danger') + ' btn-full" onclick="gdAdminToggleActive()">' + (off ? 'Reactivate this product code' : 'Deactivate this product code') + '</button>';
+    }
+    html += '<div id="gdE_status">' + (msg ? gdOkHtml(msg) : '') + '</div></div>';
+    document.getElementById('gdAdmSearchResult').innerHTML = html;
+  }
+  // Step 1: validate what was typed, then show the before/after review.
+  function gdAdminSaveEdit(){
+    var r = gdAdmSel; if(!r) return;
+    var st = document.getElementById('gdE_status');
+    var rec = {
+      material: document.getElementById('gdE_mat').value.trim(),
+      description: document.getElementById('gdE_desc').value.trim(),
+      sales_unit: document.getElementById('gdE_unit').value.trim(),
+      numerator: document.getElementById('gdE_num').value.trim(),
+      ean: document.getElementById('gdE_ean').value.trim(),
+      department: document.getElementById('gdE_dept').value.trim()
+    };
+    var missing = missingFieldNames([['Material', rec.material], ['Material Description', rec.description], ['Sales Unit', rec.sales_unit],
+      ['Numerator', rec.numerator], ['Product Code', rec.ean], ['Department', rec.department]]);
+    if(missing.length){ st.innerHTML = gdErrHtml('Please fill in every field. Missing: ' + missing.join(', ') + '.'); return; }
+    var n = Number(rec.numerator);
+    if(!isFinite(n) || n <= 0){ st.innerHTML = gdErrHtml('Numerator must be a number greater than 0.'); return; }
+    rec.numerator = n;
+    gdAdmEditVals = rec; gdAdmReviewMode = true;
+    gdAdmRender();
+  }
+  function gdAdminReviewBack(){ gdAdmReviewMode = false; gdAdmRender(); }
+  // Step 2: after review, save for real.
+  function gdAdminConfirmSave(){
+    var r = gdAdmSel, rec = gdAdmEditVals; if(!r || !rec) return;
+    var btn = document.getElementById('gdE_confirm');
+    if(btn){ if(btn.disabled) return; btn.disabled = true; btn.textContent = 'Saving...'; }
+    var st = document.getElementById('gdE_status');
+    st.innerHTML = '<div class="status ok"><span class="spinner"></span> Saving...</div>';
+    var check = (rec.ean !== String(r.ean || '').trim())
+      ? sb.from('goods_masterlist').select('id').eq('ean', rec.ean).neq('id', r.id).then(function(res){
+          if(res.error) throw new Error(res.error.message);
+          if(res.data && res.data.length) throw new Error('Product code ' + rec.ean + ' already exists as a different Goods masterlist item.');
+        })
+      : Promise.resolve();
+    check.then(function(){ return sb.from('goods_masterlist').update(rec).eq('id', r.id); }).then(function(res){
+      if(res.error) throw new Error(res.error.message);
+      Object.assign(r, rec);
+      gdAdmEditVals = null; gdAdmReviewMode = false;
+      gdAdmRender('Saved.');
+    }).catch(function(err){
+      st.innerHTML = gdErrHtml('Error: ' + err.message);
+      if(btn){ btn.disabled = false; btn.textContent = 'Confirm & Save'; }
+    });
+  }
+  function gdAdminToggleActive(){
+    var r = gdAdmSel; if(!r) return;
+    var makeActive = r.active === false;
+    if(!confirm((makeActive ? 'Reactivate' : 'Deactivate') + ' product code ' + r.ean + ' (' + (r.description || '') + ')?\n\n' +
+      (makeActive ? 'It will be available for scanning in New Entry again.' : 'It will no longer be found when scanning in New Entry. Existing records are not changed. You can reactivate it any time.'))) return;
+    var st = document.getElementById('gdE_status');
+    st.innerHTML = '<div class="status ok"><span class="spinner"></span> Saving...</div>';
+    sb.from('goods_masterlist').update({ active: makeActive }).eq('id', r.id).then(function(res){
+      if(res.error) throw new Error(res.error.message);
+      r.active = makeActive;
+      gdAdmEditVals = null; gdAdmReviewMode = false; gdAdmRender(makeActive ? 'Reactivated.' : 'Deactivated.');
+    }).catch(function(err){ st.innerHTML = gdErrHtml('Error: ' + err.message); });
   }
 
   function gdLoadAdminPending(){
@@ -5680,12 +5892,12 @@
   function gdDeleteAdminBatch(key){
     var b = gdAdminPending.find(function(x){ return x.txnId === key; });
     if(!b) return;
+    var remark = delRemarkValue('gd_' + gdSafe(key));
+    if(!remark){ var st0 = document.getElementById('gdAdminDelStatus_' + gdSafe(key)); if(st0) st0.innerHTML = gdErrHtml('Enter a Remark before deleting.'); return; }
     if(!confirm('Delete this ' + (b.reverted ? 'reverted' : 'pending') + ' goods transaction?\n\n' + (b.refNo ? 'Ref ' + b.refNo + '\n' : '') + b.category + ' · ' + b.dateDisplay + '\n' + b.staff + ' / ' + b.supervisor + '\nRemark: ' + remark +
         (b.refNo ? '\n\nIt will be removed from ' + (b.reverted ? 'Reverted Disposal' : 'Pending') + ' and kept in Admin > Deleted Disposal Record.'
                  : '\n\nThis permanently removes it from Supabase and cannot be undone.'))) return;
     var st = document.getElementById('gdAdminDelStatus_' + gdSafe(key));
-    var remark = delRemarkValue('gd_' + gdSafe(key));
-    if(!remark){ st.innerHTML = gdErrHtml('Enter a Remark before deleting.'); return; }
     st.innerHTML = '<div class="status ok"><span class="spinner"></span> Deleting...</div>';
     var gdQ = b.refNo
       ? sb.from('bad_stock_goods').update({ status: 'deleted', deleted_at: new Date().toISOString(), delete_remark: remark }).eq('batch_id', key).eq('status', b.reverted ? 'reverted' : 'pending')
@@ -6135,10 +6347,33 @@
       if(el) el.style.display = (n === name) ? 'block' : 'none';
     });
     document.getElementById('adminMenu').style.display = 'none';
-    if(name === 'Fm') loadAdminPendingList();
+    if(name === 'Fm') adminSubClose('Fm');
     if(name === 'Accounts'){ accInitForm(); accLoad(); }
-    if(name === 'Gd') gdLoadAdminPending();
+    if(name === 'Gd') adminSubClose('Gd');
     if(name === 'Deleted') delReset();
+    window.scrollTo(0, 0);
+  }
+  // Fresh Market / Goods admin boxes show three sub-tiles (Categories, Edit, Delete).
+  var ADMIN_SUBS = ['Cat', 'Edit', 'Del'];
+  function adminSubOpen(box, sub){
+    ADMIN_SUBS.forEach(function(n){
+      var el = document.getElementById('admin' + box + 'Sub_' + n);
+      if(el) el.style.display = (n === sub) ? 'block' : 'none';
+    });
+    document.getElementById('admin' + box + 'Tiles').style.display = 'none';
+    document.getElementById('admin' + box + 'BackMenu').style.display = 'none';
+    document.getElementById('admin' + box + 'BackSub').style.display = '';
+    if(sub === 'Del'){ if(box === 'Fm') loadAdminPendingList(); else gdLoadAdminPending(); }
+    window.scrollTo(0, 0);
+  }
+  function adminSubClose(box){
+    ADMIN_SUBS.forEach(function(n){
+      var el = document.getElementById('admin' + box + 'Sub_' + n);
+      if(el) el.style.display = 'none';
+    });
+    document.getElementById('admin' + box + 'Tiles').style.display = '';
+    document.getElementById('admin' + box + 'BackMenu').style.display = '';
+    document.getElementById('admin' + box + 'BackSub').style.display = 'none';
     window.scrollTo(0, 0);
   }
   function adminCloseBox(){

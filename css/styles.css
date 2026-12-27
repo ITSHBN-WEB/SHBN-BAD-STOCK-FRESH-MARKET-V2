@@ -544,3 +544,15 @@
 .sd-table td.num,.sd-table th.num{text-align:right}
 .sd-table tfoot td{font-weight:700;background:var(--panel-soft)}
 @media (prefers-reduced-motion:reduce){#sumDrawer,#sumDrawerBackdrop{transition:none}}
+
+/* Admin: sub-tiles, masterlist groups and sibling chips */
+.admin-sub{margin-top:14px}
+.ml-group{padding-bottom:6px}
+.ml-group-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px;flex-wrap:wrap}
+.ml-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-top:1px solid var(--line, #e6ddd4)}
+.ml-row.off .cart-desc{opacity:.6}
+.ml-chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}
+.ml-chip{border:1px solid var(--line, #d9cfc6);background:#fff;border-radius:999px;padding:6px 12px;font:inherit;font-size:13px;cursor:pointer;color:var(--text)}
+.ml-chip.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.ml-chip.off{opacity:.65;text-decoration:line-through}
+.ml-off-chip{display:inline-block;margin-left:8px;padding:2px 8px;border-radius:999px;background:#eee;color:#666;font-size:11.5px;font-weight:700;letter-spacing:.3px}

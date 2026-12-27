@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DRS — Disposal Record System</title>
-  <link rel="stylesheet" href="css/styles.css?v=14">
+  <link rel="stylesheet" href="css/styles.css?v=15">
 </head>
 <body>
 <div id="firstOutletOverlay">
@@ -636,8 +636,27 @@
       </div>
 
       <div id="adminBoxFm" style="display:none;">
-      <button class="btn ghost admin-back" onclick="adminCloseBox()">&larr; Admin menu</button>
+      <button class="btn ghost admin-back" id="adminFmBackMenu" onclick="adminCloseBox()">&larr; Admin menu</button>
+      <button class="btn ghost admin-back" id="adminFmBackSub" style="display:none;" onclick="adminSubClose('Fm')">&larr; Fresh Market Disposal</button>
         <div class="admin-section" style="margin-top:14px;">Fresh Market Disposal</div>
+      <div class="admin-tiles" id="adminFmTiles">
+        <button class="admin-tile" onclick="adminSubOpen('Fm','Cat')">
+          <span class="admin-tile-icon">+</span>
+          <span class="admin-tile-title">Categories</span>
+          <span class="admin-tile-sub">Add a new category</span>
+        </button>
+        <button class="admin-tile" onclick="adminSubOpen('Fm','Edit')">
+          <span class="admin-tile-icon">&#128269;</span>
+          <span class="admin-tile-title">Edit Masterlist Item</span>
+          <span class="admin-tile-sub">Search by PLU or name, grouped by material code</span>
+        </button>
+        <button class="admin-tile" onclick="adminSubOpen('Fm','Del')">
+          <span class="admin-tile-icon">&#128465;</span>
+          <span class="admin-tile-title">Delete Pending / Reverted</span>
+          <span class="admin-tile-sub">Remove pending or reverted transactions</span>
+        </button>
+      </div>
+      <div id="adminFmSub_Cat" class="admin-sub" style="display:none;">
       <div class="card">
         <h2><span class="step-badge">+</span> Add New Category</h2>
         <label>Category Name</label>
@@ -646,7 +665,9 @@
         <p style="font-size:12.5px;color:var(--muted);margin-top:10px;">Shared with the Masterlist — a category added here shows up on every outlet's devices, across New Entry, IT Entry, and every Masterlist tool.</p>
         <div id="newCategoryStatus"></div>
       </div>
+      </div>
 
+      <div id="adminFmSub_Edit" class="admin-sub" style="display:none;">
       <div class="card">
         <h2><span class="step-badge">&#128269;</span> Edit Existing Masterlist Item</h2>
         <label>PLU Code or Item Name</label>
@@ -657,13 +678,16 @@
       </div>
       <div id="masterlistSearchList"></div>
       <div id="masterlistSearchResult"></div>
+      </div>
 
+      <div id="adminFmSub_Del" class="admin-sub" style="display:none;">
       <div class="card">
         <h2><span class="step-badge">&#128465;</span> Delete Pending / Reverted Transaction</h2>
         <button class="btn ghost" style="margin-top:0;" onclick="loadAdminPendingList()">Refresh List</button>
       </div>
       <div id="adminPendingEmpty" class="empty" style="display:none;">No pending or reverted transactions.</div>
       <div id="adminPendingList"></div>
+      </div>
       </div>
 
       <div id="adminBoxDeleted" style="display:none;">
@@ -680,8 +704,27 @@
       </div>
 
       <div id="adminBoxGd" style="display:none;">
-      <button class="btn ghost admin-back" onclick="adminCloseBox()">&larr; Admin menu</button>
+      <button class="btn ghost admin-back" id="adminGdBackMenu" onclick="adminCloseBox()">&larr; Admin menu</button>
+      <button class="btn ghost admin-back" id="adminGdBackSub" style="display:none;" onclick="adminSubClose('Gd')">&larr; Goods Disposal</button>
         <div class="admin-section" style="margin-top:14px;">Goods Disposal</div>
+      <div class="admin-tiles" id="adminGdTiles">
+        <button class="admin-tile" onclick="adminSubOpen('Gd','Cat')">
+          <span class="admin-tile-icon">+</span>
+          <span class="admin-tile-title">Categories</span>
+          <span class="admin-tile-sub">Add a new goods category</span>
+        </button>
+        <button class="admin-tile" onclick="adminSubOpen('Gd','Edit')">
+          <span class="admin-tile-icon">&#128269;</span>
+          <span class="admin-tile-title">Edit Masterlist Item</span>
+          <span class="admin-tile-sub">Search by barcode, material or name, grouped by material code</span>
+        </button>
+        <button class="admin-tile" onclick="adminSubOpen('Gd','Del')">
+          <span class="admin-tile-icon">&#128465;</span>
+          <span class="admin-tile-title">Delete Pending / Reverted</span>
+          <span class="admin-tile-sub">Remove pending or reverted transactions</span>
+        </button>
+      </div>
+      <div id="adminGdSub_Cat" class="admin-sub" style="display:none;">
       <div class="card">
         <h2><span class="step-badge">+</span> Add New Goods Category</h2>
         <label>Category Name</label>
@@ -689,7 +732,9 @@
         <button class="btn btn-full" onclick="gdAdminAddCategory()">Save Category</button>
         <div id="gdNewCategoryStatus"></div>
       </div>
+      </div>
 
+      <div id="adminGdSub_Edit" class="admin-sub" style="display:none;">
       <div class="card">
         <h2><span class="step-badge">&#128269;</span> Edit Existing Goods Masterlist Item</h2>
         <label>Barcode, Material or Item Name</label>
@@ -699,13 +744,16 @@
         <div id="gdAdmSearchStatus"></div>
       </div>
       <div id="gdAdmSearchResult"></div>
+      </div>
 
+      <div id="adminGdSub_Del" class="admin-sub" style="display:none;">
       <div class="card">
         <h2><span class="step-badge">&#128465;</span> Delete Pending / Reverted Goods Transaction</h2>
         <button class="btn ghost" style="margin-top:0;" onclick="gdLoadAdminPending()">Refresh List</button>
       </div>
       <div id="gdAdminPendingEmpty" class="empty" style="display:none;">No pending or reverted goods transactions.</div>
       <div id="gdAdminPendingList"></div>
+      </div>
       </div>
       </div>
     </div>
@@ -716,6 +764,6 @@
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" defer></script>
-<script src="js/app.js?v=30"></script>
+<script src="js/app.js?v=33"></script>
 </body>
 </html>
