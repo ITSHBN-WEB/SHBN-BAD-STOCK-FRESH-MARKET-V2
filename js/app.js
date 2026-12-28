@@ -2322,6 +2322,29 @@
     return gdPending.find(function(b){ return b.txnId === key; }) ||
            revGd.find(function(b){ return b.txnId === key; });
   }
+  // ---------- Edit the people's names on a pending record ----------
+  // Shown only while editing a PENDING record (not reverted). Applies to every
+  // row of the record when Save Changes (or Submit) runs.
+  function namesEditHtml(kind, key, batch){
+    var sk = key.replace(/[^a-zA-Z0-9]/g, '_');
+    var withChecked = kind === 'fm' && !!(batch.checkedBy);
+    return '<div class="edit-names">' +
+      '<div><label>Staff Name</label><input type="text" id="nm_staff_' + sk + '" maxlength="60" autocomplete="off" value="' + escapeHtml(batch.staff || '') + '"></div>' +
+      '<div><label>' + (kind === 'fm' ? 'Supervisor Fresh Market' : 'Supervisor') + '</label><input type="text" id="nm_sup_' + sk + '" maxlength="60" autocomplete="off" value="' + escapeHtml(batch.supervisor || '') + '"></div>' +
+      (withChecked ? '<div><label>Checked By</label><input type="text" id="nm_chk_' + sk + '" maxlength="60" autocomplete="off" value="' + escapeHtml(batch.checkedBy || '') + '"></div>' : '') +
+      '</div>';
+  }
+  // Returns null when the name fields are not on screen, {error} when invalid, else {staff, supervisor, checkedBy, changed}.
+  function readNameEdits(key, batch){
+    var sk = key.replace(/[^a-zA-Z0-9]/g, '_');
+    var st = document.getElementById('nm_staff_' + sk), su = document.getElementById('nm_sup_' + sk);
+    if(!st || !su || batch.reverted) return null;
+    var ck = document.getElementById('nm_chk_' + sk);
+    var v = { staff: st.value.trim(), supervisor: su.value.trim(), checkedBy: ck ? ck.value.trim() : (batch.checkedBy || '') };
+    if(!v.staff || !v.supervisor || (ck && !v.checkedBy)) return { error: 'Staff Name, Supervisor' + (ck ? ' and Checked By' : '') + ' cannot be empty.' };
+    v.changed = v.staff !== (batch.staff || '') || v.supervisor !== (batch.supervisor || '') || v.checkedBy !== (batch.checkedBy || '');
+    return v;
+  }
   function fmBatchInfo(batch){
     return {
       category: batch.category, staff: batch.staff, supervisor: batch.supervisor, checkedBy: batch.checkedBy,
@@ -2857,6 +2880,7 @@
         '</div>' +
         '<div class="pending-body"' + (collapsed ? ' style="display:none;"' : '') + '>' +
         revNoteHtml(batch) +
+        (editing && !batch.reverted ? namesEditHtml('fm', key, batch) : '') +
         '<table>' +
           '<thead><tr><th>Description</th><th>PLU</th><th>UOM</th><th>Qty</th><th></th></tr></thead>' +
           '<tbody>' + itemsHtml + '</tbody>' +
@@ -3181,7 +3205,19 @@
     var batch = fmFindBatch(key);
     if(!draft.items.length) return Promise.reject(new Error('A batch must have at least one item.'));
 
-    return saveITEntryDraftToSupabase(batch.txnId, draft.items, fmBatchInfo(batch)).then(function(){
+    var names = readNameEdits(key, batch);
+    if(names && names.error) return Promise.reject(new Error(names.error));
+    var namesDone = (names && names.changed)
+      ? sb.from('bad_stock_fresh_market').update({ staff: names.staff, supervisor: names.supervisor, checked_by: names.checkedBy || null })
+          .eq('batch_id', batch.txnId).eq('status', 'pending')
+          .then(function(res){
+            if(res.error) throw new Error(res.error.message);
+            batch.staff = names.staff; batch.supervisor = names.supervisor; batch.checkedBy = names.checkedBy || batch.checkedBy;
+            if(draft.submitted){ draft.submitted.staff = batch.staff; draft.submitted.supervisor = batch.supervisor; draft.submitted.checkedBy = batch.checkedBy || ''; }
+          })
+      : Promise.resolve();
+
+    return namesDone.then(function(){ return saveITEntryDraftToSupabase(batch.txnId, draft.items, fmBatchInfo(batch)); }).then(function(){
       draft.items.forEach(function(it){ it.isNew = false; it.dirty = false; });
     });
   }
@@ -5157,6 +5193,7 @@
         '</div>' +
         '<div class="pending-body"' + (collapsed ? ' style="display:none;"' : '') + '>' +
         revNoteHtml(batch) +
+        (editing && !batch.reverted ? namesEditHtml('gd', key, batch) : '') +
         '<table><thead><tr><th>Description</th><th>Unit</th><th>Qty</th><th>Reason</th><th></th></tr></thead><tbody>' + itemsHtml + '</tbody></table>' +
         (editing
           ? '<button class="btn secondary btn-full" onclick="gdSaveChanges(\'' + key + '\')">Save Changes</button>' +
@@ -5309,6 +5346,21 @@
 
   // Writes qty edits + removals for one transaction.
   function gdPersistDraft(key){
+    var d = gdDraft[key];
+    var batch0 = gdFindBatch(key);
+    var names = batch0 ? readNameEdits(key, batch0) : null;
+    if(names && names.error) return Promise.reject(new Error(names.error));
+    var namesDone = (names && names.changed)
+      ? sb.from('bad_stock_goods').update({ staff: names.staff, supervisor: names.supervisor })
+          .eq('batch_id', key).eq('status', 'pending')
+          .then(function(res){
+            if(res.error) throw new Error(res.error.message);
+            batch0.staff = names.staff; batch0.supervisor = names.supervisor;
+          })
+      : Promise.resolve();
+    return namesDone.then(function(){ return gdPersistItems(key); });
+  }
+  function gdPersistItems(key){
     var d = gdDraft[key];
     var ops = [];
     d.items.forEach(function(it){
@@ -6642,7 +6694,12 @@
 
   function editIsDirty(key){
     var e = editMode[key], d = e && editDraftOf(e.type, key);
-    return !!(d && !d.submitted && editSig(e.type, d) !== e.snapshot.sig);
+    if(!d || d.submitted) return false;
+    if(editSig(e.type, d) !== e.snapshot.sig) return true;
+    // Names typed into the Staff / Supervisor / Checked By boxes but not saved yet.
+    var b = e.type === 'gd' ? gdFindBatch(key) : fmFindBatch(key);
+    var nm = b ? readNameEdits(key, b) : null;
+    return !!(nm && !nm.error && nm.changed);
   }
 
   // Returns true (and tells the person why) when an entry has unsaved edits.
